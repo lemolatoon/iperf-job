@@ -1,0 +1,6 @@
+apiVersion: v2
+name: iperf-matrix
+description: Daily iperf3 matrix job and public report site
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

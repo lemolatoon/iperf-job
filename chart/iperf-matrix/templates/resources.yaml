@@ -1,0 +1,193 @@
+{{- if .Values.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "iperf-matrix.serviceAccountName" . }}
+---
+{{- end }}
+{{- if .Values.rbac.create }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "iperf-matrix.fullname" . }}-runner
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "iperf-matrix.fullname" . }}-runner
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "iperf-matrix.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "iperf-matrix.fullname" . }}-runner
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "iperf-matrix.fullname" . }}-node-reader
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "iperf-matrix.fullname" . }}-node-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "iperf-matrix.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "iperf-matrix.fullname" . }}-node-reader
+---
+{{- end }}
+{{- if .Values.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "iperf-matrix.fullname" . }}-report-pvc
+spec:
+  accessModes:
+{{- range .Values.persistence.accessModes }}
+    - {{ . }}
+{{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size }}
+  storageClassName: {{ .Values.persistence.storageClassName }}
+---
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "iperf-matrix.fullname" . }}-web-bootstrap
+data:
+  index.html: |
+{{ .Values.bootstrapHtml | indent 4 }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "iperf-matrix.fullname" . }}-daily
+spec:
+  schedule: {{ .Values.cronJob.schedule | quote }}
+  timeZone: {{ .Values.cronJob.timeZone | quote }}
+  suspend: {{ .Values.cronJob.suspend }}
+  concurrencyPolicy: {{ .Values.cronJob.concurrencyPolicy }}
+  successfulJobsHistoryLimit: {{ .Values.cronJob.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.cronJob.failedJobsHistoryLimit }}
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          serviceAccountName: {{ include "iperf-matrix.serviceAccountName" . }}
+          restartPolicy: Never
+          containers:
+            - name: report-generator
+              image: "{{ .Values.cronJob.image.repository }}:{{ .Values.cronJob.image.tag }}"
+              imagePullPolicy: {{ .Values.cronJob.image.pullPolicy }}
+              args:
+                - --namespace
+                - {{ .Values.cronJob.iperf.namespace | quote }}
+{{- if .Values.cronJob.iperf.hostNetwork }}
+                - --host-network
+{{- end }}
+                - --image
+                - {{ .Values.cronJob.iperf.serverImage | quote }}
+                - --image-pull-policy
+                - {{ .Values.cronJob.iperf.serverImagePullPolicy | quote }}
+                - --duration
+                - {{ .Values.cronJob.iperf.durationSec | quote }}
+                - --connect-timeout-ms
+                - {{ .Values.cronJob.iperf.connectTimeoutMs | quote }}
+                - --startup-timeout
+                - {{ .Values.cronJob.iperf.startupTimeoutSec | quote }}
+                - --sleep-between
+                - {{ .Values.cronJob.iperf.sleepBetweenSec | quote }}
+                - --port
+                - {{ .Values.cronJob.iperf.port | quote }}
+                - --output-dir
+                - {{ .Values.cronJob.report.outputDir | quote }}
+                - --csv-name
+                - {{ .Values.cronJob.report.csvName | quote }}
+              volumeMounts:
+                - name: report-data
+                  mountPath: {{ .Values.cronJob.report.outputDir }}
+          volumes:
+            - name: report-data
+              persistentVolumeClaim:
+                claimName: {{ include "iperf-matrix.fullname" . }}-report-pvc
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "iperf-matrix.fullname" . }}-report
+spec:
+  replicas: {{ .Values.reportDeployment.replicas }}
+  selector:
+    matchLabels:
+      app: {{ include "iperf-matrix.fullname" . }}-report
+  template:
+    metadata:
+      labels:
+        app: {{ include "iperf-matrix.fullname" . }}-report
+    spec:
+      initContainers:
+        - name: bootstrap-index
+          image: {{ .Values.reportDeployment.bootstrapImage }}
+          command: ["sh", "-lc"]
+          args:
+            - |
+              set -e
+              if [ ! -f /data/index.html ]; then
+                cp /bootstrap/index.html /data/index.html
+              fi
+          volumeMounts:
+            - name: report-data
+              mountPath: /data
+            - name: bootstrap
+              mountPath: /bootstrap
+      containers:
+        - name: nginx
+          image: {{ .Values.reportDeployment.nginxImage }}
+          imagePullPolicy: {{ .Values.reportDeployment.nginxPullPolicy }}
+          ports:
+            - containerPort: {{ .Values.service.targetPort }}
+              name: http
+          volumeMounts:
+            - name: report-data
+              mountPath: /usr/share/nginx/html
+              readOnly: true
+      volumes:
+        - name: report-data
+          persistentVolumeClaim:
+            claimName: {{ include "iperf-matrix.fullname" . }}-report-pvc
+        - name: bootstrap
+          configMap:
+            name: {{ include "iperf-matrix.fullname" . }}-web-bootstrap
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "iperf-matrix.fullname" . }}-report
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    app: {{ include "iperf-matrix.fullname" . }}-report
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: {{ .Values.service.targetPort }}

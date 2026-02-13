@@ -1,0 +1,16 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Virtual env
+.venv/
+
+# OS/editor
+.DS_Store
+*.swp
+
+# Local outputs
+*.log
+*.csv
+plot.png
+index.html
